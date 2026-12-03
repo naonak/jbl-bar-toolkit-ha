@@ -229,6 +229,9 @@
       },
       "ethernet": {
         "name": "Ethernet"
+      },
+      "ready": {
+        "name": "Prête"
       }
     },
     "notify": {
@@ -257,6 +260,16 @@
             "state": {
               "shown": "Affiché",
               "ended": "Terminé"
+            }
+          }
+        }
+      },
+      "bar_events": {
+        "name": "Événements de la barre",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "ready": "Prête"
             }
           }
         }

@@ -187,6 +187,28 @@ voice_assistant:
 
 Limits: launching the bar's Cast receiver ends music cast to the bar from a phone, without resuming it; a sound plays 10 minutes at most.
 
+## Ready
+
+With a toolkit remote that reports its readiness (`ready`, December 2026), the binary sensor **Ready** says when the bar is on and settled: the remote has nothing left to do that would cut or change the sound. After a wake that takes a while: the sound mode settles, the remote may switch to Standard (holding Mute), apply the kept Front EQ again (about 2 s muted), write the center level 4 s and 15 s after the wake, and set the bass offset.
+
+- Attributes:
+  - `pending`: what still runs or is due, among `power`, `mode`, `wake`, `control`, `announcement`, `timer_sound`, `eq`, `center`, `bass`, `settling` (nothing pending for less than 3 s);
+  - `after_play`: what still happens once audio plays (`eq`: the kept Front EQ waits for Standard audio, then is applied about 6 s later, about 2 s muted; `bass`);
+  - `since`: since when the bar has been settled.
+- **Bar events** fires `ready` each time the bar becomes ready (with `after_play`), for example after a wake.
+- A command sent by Home Assistant and not answered yet also holds it off.
+
+The firmware itself gives no such signal, and nothing known tells when the wireless rears and subwoofer have joined: Ready covers what the remote sees and does. For a voice assistant's answers, use [announcements](#announcements) rather than waiting for Ready: they do not wait for the wake, and are not cut.
+
+```yaml
+actions:
+  - action: media_player.turn_on
+    target:
+      entity_id: media_player.jbl_bar_9_1
+  - wait_template: "{{ is_state('binary_sensor.jbl_bar_9_1_ready', 'on') }}"
+    timeout: "00:00:40"
+```
+
 ## Dashboard templates
 
 Two ready-made cards, each with a *package*: a YAML file that adds the helpers (text fields, lists, switches) and scripts its card uses.
@@ -293,6 +315,8 @@ Quand la télécommande de la barre est mise à jour pendant que Home Assistant 
 **EQ et Ethernet.** Un EQ choisi alors qu'il ne peut pas s'appliquer (veille, mode Smart, autre source) est enregistré pour plus tard ; tant qu'il attend, le bouton **Annuler l'EQ enregistré** revient au réglage d'avant, comme *Cancel saved EQ* sur la page web (attribut `pending` du capteur *État de l'EQ avant*). Avec une télécommande qui signale le port ETHERNET, le capteur binaire *Ethernet* (adresse, vitesse, duplex en attributs) et *Vitesse du lien Ethernet* apparaissent dans les diagnostics ; avec un câble, la barre coupe son Wi-Fi.
 
 **Annonces.** Avec une télécommande qui joue les annonces (`bar91.announce`, décembre 2026), le lecteur `media_player.jbl_bar_9_1` joue un son une fois, comme la réponse parlée d'un assistant vocal, sans coupure. Lue par l'entité Chromecast de la barre, une réponse qui réveillait la barre était coupée deux fois : le passage en Standard après le réveil, puis l'EQ avant réappliqué en muet. Ici, la télécommande de la barre joue le son elle-même : depuis la veille, la barre se réveille sans passer en Standard ni réappliquer l'EQ (elle joue le son en Smart) ; le volume est monté à un minimum d'abord (jamais baissé, sourdine retirée), puis le son part une fois la barre allumée ; après un délai au choix (0 pour tout de suite), le volume puis la veille ou la source d'avant reviennent. Un son pendant ce délai est joué tout de suite et la barre n'est remise qu'une fois : un assistant qui pose une question reçoit la réponse sans nouveau réveil. Pour en jouer un : `tts.speak` avec ce lecteur, `media_player.play_media` (avec ou sans `announce` ; `extra` accepte `volume`, `restore`, `restore_after`, `skip_on_tv`, `title`), ou `jbl_bar_91.announce` (avec `wait` pour attendre la fin). Les valeurs par défaut sont dans les options de l'intégration (**Configurer**) : *Volume au moins* (10), *Remettre la barre comme avant ensuite* (oui), *Délai avant de la remettre* (10 s), *Pas pendant la TV ou le HDMI* (non). Pendant la lecture, le lecteur est `playing` avec l'adresse demandée dans `media_content_id` : un assistant ESPHome sans haut-parleur qui suit la fin de sa réponse pour réécouter marche sans changement, en visant ce lecteur au lieu de l'entité Chromecast. Limites : le lancement du récepteur Cast arrête une musique castée depuis un téléphone, sans la reprendre ; un son dure 10 minutes au plus.
+
+**Prête.** Avec une télécommande qui indique si elle est prête (`ready`, décembre 2026), le capteur binaire **Prête** dit quand la barre est allumée et stable : la télécommande n'a plus rien à faire qui couperait ou changerait le son. Après un réveil, cela prend un moment : le mode sonore se stabilise, la télécommande peut repasser en Standard (en maintenant Mute), réappliquer l'EQ avant gardé (environ 2 s muet), écrire le niveau du centre 4 s et 15 s après le réveil et régler le décalage des basses. Attributs : `pending`, ce qui tourne encore ou va venir (`power`, `mode`, `wake`, `control`, `announcement`, `timer_sound`, `eq`, `center`, `bass`, `settling` : rien en attente depuis moins de 3 s) ; `after_play`, ce qui se passera une fois l'audio lancé (`eq` : l'EQ gardé attend l'audio Standard, puis s'applique environ 6 s après, environ 2 s muet ; `bass`) ; `since`, depuis quand la barre est stable. L'entité **Événements de la barre** déclenche `ready` à chaque fois que la barre devient prête, par exemple après un réveil. Une commande envoyée par Home Assistant et pas encore confirmée la met aussi à non. Le firmware ne donne pas ce signal, et rien de connu ne dit quand les enceintes arrière et le caisson sont reliés : *Prête* couvre ce que la télécommande voit et fait. Pour les réponses d'un assistant vocal, préférez les annonces : elles n'attendent pas le réveil et ne sont pas coupées.
 
 **Redémarrer.** Le bouton **Redémarrer** (dans la configuration de l'appareil, `button.jbl_bar_9_1_redemarrer` en français) redémarre la barre quand elle ne répond plus ; le son s'arrête environ une minute. Home Assistant ne demande pas de confirmation pour un bouton : sur un tableau de bord, ajoutez `confirmation` comme dans l'exemple ci-dessus.
 

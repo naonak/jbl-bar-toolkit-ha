@@ -1180,3 +1180,60 @@ async def test_announce_unsupported(hass: HomeAssistant, remote) -> None:
     with pytest.raises(HomeAssistantError, match="cannot play sounds"):
         await call(hass, DOMAIN, "announce", MP, media_id=TTS_URL)
     assert remote.announce_log == []
+
+
+
+# Readiness (the remote's state "ready").
+
+READY = "binary_sensor.jbl_bar_9_1_ready"
+BAR_EVENTS = "event.jbl_bar_9_1_bar_events"
+
+
+async def test_ready_sensor_and_event(hass: HomeAssistant, remote) -> None:
+    remote.ready = {"ready": False, "pending": ["wake", "eq"]}
+    await setup(hass, remote)
+    state = hass.states.get(READY)
+    assert state.state == "off"
+    assert state.attributes["pending"] == ["wake", "eq"] and state.attributes["after_play"] == [] and state.attributes["since"] is None
+    assert hass.states.get(BAR_EVENTS).state == "unknown"  # nothing fires for the state at start
+    fired: list[dict] = []
+
+    @callback
+    def follow(event) -> None:
+        new = event.data["new_state"]
+        if event.data["entity_id"] == BAR_EVENTS and new is not None and new.state not in ("unknown", "unavailable"):
+            fired.append(dict(new.attributes))
+
+    hass.bus.async_listen("state_changed", follow)
+    remote.ready = {"ready": True, "after_play": ["eq"], "since_ms": 1796290000000}
+    await remote.notify()
+    assert await until(lambda: hass.states.get(READY).state == "on")
+    attributes = hass.states.get(READY).attributes
+    assert attributes["pending"] == [] and attributes["after_play"] == ["eq"] and attributes["since"].startswith("2026-12-03T")
+    assert await until(lambda: len(fired) == 1)
+    assert fired[0]["event_type"] == "ready" and fired[0]["after_play"] == ["eq"]
+    # Still ready: no new event. Not ready, then ready again: one more.
+    remote.ready = {"ready": True, "after_play": [], "since_ms": 1796290000000}
+    await remote.notify()
+    remote.ready = {"ready": False, "pending": ["control"]}
+    await remote.notify()
+    assert await until(lambda: hass.states.get(READY).state == "off")
+    assert len(fired) == 1
+    remote.ready = {"ready": True, "since_ms": 1796290100000}
+    await remote.notify()
+    assert await until(lambda: len(fired) == 2)
+
+
+async def test_ready_off_while_a_command_runs(hass: HomeAssistant, remote) -> None:
+    remote.ready = {"ready": True, "since_ms": 1796290000000}
+    await setup(hass, remote)
+    assert hass.states.get(READY).state == "on"
+    remote.busy_other = "auto_standard"
+    await remote.notify()
+    assert await until(lambda: hass.states.get(READY).state == "off")
+    assert hass.states.get(READY).attributes["pending"] == ["control"]
+
+
+async def test_no_ready_entities_on_an_older_remote(hass: HomeAssistant, remote) -> None:
+    await setup(hass, remote)
+    assert hass.states.get(READY) is None and hass.states.get(BAR_EVENTS) is None

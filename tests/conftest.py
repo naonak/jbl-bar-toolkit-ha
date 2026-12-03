@@ -81,6 +81,7 @@ class FakeRemote:
         # A dict: a remote that plays announcements (bar91.announce), like announce.go:
         # queued, starting (the launch wakes the bar), playing, waiting, then put back.
         self.announce: dict | None = None
+        self.ready: dict | None = None  # a dict: a remote that reports its readiness (state "ready")
         self.announce_log: list[dict] = []
         self.announce_fail: str | None = None  # the receiver refuses the sound with this error
         self.announce_step = 0.15  # seconds per step of the fake announcer
@@ -116,6 +117,7 @@ class FakeRemote:
                        "memory": {"total_bytes": 400, "used_bytes": 100, "available_bytes": 300}},
             "wifi": {"signal_dbm": -50},
             **({"ethernet": dict(self.ethernet)} if self.ethernet is not None else {}),
+            **({"ready": dict(self.ready)} if self.ready is not None else {}),
             **({"extensions": {
                 **({"bar91.bass-offset": {"offset_db": self.bass_offset, "status": "active" if self.bass_offset else "off"}}
                    if self.bass_offset is not None else {}),

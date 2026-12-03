@@ -21,6 +21,7 @@ from .entity import (
     smart_mode_memory,
 )
 from .messages import messages_installed
+from .ready import ready_reported
 from .recent import RecentTracker
 from .switch import clock_state
 from .timers import timers_installed
@@ -45,7 +46,7 @@ def features(doc: dict[str, Any] | None) -> frozenset[str]:
         "eq": eq_installed(doc), "setup": setup_controls(doc), "memory": smart_mode_memory(doc),
         "timers": timers_installed(doc), "messages": messages_installed(doc),
         "display_clock": clock_state(doc) is not None, "ethernet": ethernet_port(doc),
-        "announce": announce_installed(doc),
+        "announce": announce_installed(doc), "ready": ready_reported(doc),
     }
     return frozenset(name for name, present in checks.items() if present)
 

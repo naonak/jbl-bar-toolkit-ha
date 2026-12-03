@@ -6,7 +6,8 @@ nor while the remote cannot be reached.
 
 Timer events: started, ringing, finished (it rang, then a key, a cancel or the
 ring's end stopped it) and cancelled (stopped before ringing). Message events:
-shown (a new message, showing or waiting its turn) and ended.
+shown (a new message, showing or waiting its turn) and ended. Bar events:
+ready (the bar is on and settled, after a wake or anything that held it back).
 """
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from .coordinator import JblBarConfigEntry, JblBarCoordinator
 from .entity import JblBarEntity
 from .messages import message_list, messages_installed
+from .ready import is_ready, ready_list, ready_reported
 from .timers import timer_list, timers_installed
 
 
@@ -29,6 +31,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: JblBarConfigEntry, add: 
         entities.append(JblBarTimerEvents(coordinator, "timer_events"))
     if messages_installed(coordinator.data):
         entities.append(JblBarMessageEvents(coordinator, "message_events"))
+    if ready_reported(coordinator.data):
+        entities.append(JblBarBarEvents(coordinator, "bar_events"))
     add(entities)
 
 
@@ -103,3 +107,18 @@ class JblBarMessageEvents(JblBarChangeEvents):
             if mid not in after:
                 out.append(("ended", dict(m)))
         return out
+
+
+class JblBarBarEvents(JblBarChangeEvents):
+    """ready: the bar became ready (on and settled), with what still happens once audio plays."""
+
+    _attr_event_types = ["ready"]
+    _attr_icon = "mdi:speaker-play"
+
+    def snapshot(self) -> dict[str, dict[str, Any]]:
+        return {"bar": {"ready": is_ready(self.state_doc), "after_play": ready_list(self.state_doc, "after_play")}}
+
+    def changes(self, before, after):
+        if after["bar"]["ready"] and not before["bar"]["ready"]:
+            return [("ready", {"after_play": after["bar"]["after_play"]})]
+        return []

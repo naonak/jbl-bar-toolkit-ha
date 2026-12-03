@@ -1,5 +1,7 @@
-"""Rear speaker docking, Bluetooth and Ethernet connections."""
+"""Rear speaker docking, Bluetooth and Ethernet connections, readiness."""
 from __future__ import annotations
+
+from datetime import UTC, datetime
 
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass, BinarySensorEntity
 from homeassistant.const import EntityCategory
@@ -8,6 +10,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .coordinator import JblBarConfigEntry
 from .entity import JblBarEntity, ethernet_port
+from .ready import is_ready, ready_list, ready_reported, ready_state
 from .timers import timer_list, timers_installed
 
 
@@ -19,6 +22,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: JblBarConfigEntry, add: 
         add([JblBarTimerRinging(coordinator, "timer_ringing")])
     if ethernet_port(coordinator.data):
         add([JblBarEthernet(coordinator, "ethernet")])
+    if ready_reported(coordinator.data):
+        add([JblBarReady(coordinator, "ready")])
 
 
 class JblBarRearDocked(JblBarEntity, BinarySensorEntity):
@@ -103,3 +108,33 @@ class JblBarTimerRinging(JblBarEntity, BinarySensorEntity):
     @property
     def extra_state_attributes(self) -> dict:
         return {"names": [t.get("text") or "" for t in self._ringing()]}
+
+
+class JblBarReady(JblBarEntity, BinarySensorEntity):
+    """On once the bar is on and settled: nothing left that cuts or changes the sound.
+
+    After a wake the remote lists what still runs (pending: mode, wake, control,
+    eq, center, bass, settling…); after_play what happens once audio plays (the
+    kept Front EQ, about 2 s muted about 6 s after Standard audio starts). A
+    command sent by Home Assistant and not answered yet also holds it off.
+    Scripts can wait on it before they play something.
+    """
+
+    _attr_icon = "mdi:check-circle-outline"
+
+    @property
+    def available(self) -> bool:
+        return self.coordinator.last_update_success and ready_reported(self.state_doc)
+
+    @property
+    def is_on(self) -> bool:
+        return is_ready(self.state_doc) and not self.coordinator.busy
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        pending = ready_list(self.state_doc, "pending")
+        if self.coordinator.busy and "control" not in pending:
+            pending.append("control")
+        since_ms = (ready_state(self.state_doc) or {}).get("since_ms")
+        since = datetime.fromtimestamp(since_ms / 1000, UTC).isoformat() if isinstance(since_ms, int) and since_ms > 0 else None
+        return {"pending": pending, "after_play": ready_list(self.state_doc, "after_play"), "since": since}
