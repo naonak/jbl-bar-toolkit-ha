@@ -22,6 +22,26 @@
       "already_configured": "This soundbar is already configured."
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Announcements",
+        "description": "What every sound played on the bar does by default: tts.speak, media_player.play_media (with or without announce) and jbl_bar_91.announce. From standby the bar wakes without switching to Standard or applying the Front EQ, so the sound is not cut.",
+        "data": {
+          "announce_volume": "Volume at least",
+          "announce_restore": "Put the bar back afterwards",
+          "announce_restore_after": "Delay before putting it back",
+          "announce_skip_on_tv": "Not while the bar plays TV or HDMI"
+        },
+        "data_description": {
+          "announce_volume": "0 to 30. The bar is unmuted and turned up to this volume before the sound if lower, never down. 0 leaves volume and mute as they are.",
+          "announce_restore": "Volume, then standby or the previous source, as before the sound. Off: the bar stays on, on Chromecast.",
+          "announce_restore_after": "0 for at once. A sound within this delay plays at once, and the bar goes back once (useful when an assistant asks a question).",
+          "announce_skip_on_tv": "The sound is refused while the bar plays TV, optical or HDMI, so a film is never cut."
+        }
+      }
+    }
+  },
   "entity": {
     "select": {
       "bass": {
@@ -306,6 +326,18 @@
     },
     "not_a_recent": {
       "message": "{entity} is not a recent timer or message: pick button.jbl_recent_timer_N or button.jbl_recent_message_N."
+    },
+    "announce_unsupported": {
+      "message": "The browser remote on the soundbar cannot play sounds yet. Update the JBL Bar Toolkit on the bar (announcements)."
+    },
+    "announce_url_too_long": {
+      "message": "The sound's address is longer than 1024 characters."
+    },
+    "announce_failed": {
+      "message": "The bar did not play the sound: {error}"
+    },
+    "announce_timeout": {
+      "message": "The bar did not play the sound in time."
     }
   },
   "services": {
@@ -424,6 +456,40 @@
         "id": {
           "name": "Id",
           "description": "The id from the Timers sensor, e.g. t3."
+        }
+      }
+    },
+    "announce": {
+      "name": "Play an announcement",
+      "description": "Plays a sound once on the soundbar, such as a spoken answer. From standby the bar wakes without switching to Standard or applying the Front EQ, so the sound is not cut; the volume is raised first, and the bar is put back after a delay. Values left out come from the integration's options.",
+      "fields": {
+        "media_id": {
+          "name": "Sound",
+          "description": "An http(s) address the bar can reach, or a media source (media-source://…), e.g. a tts_proxy address."
+        },
+        "volume": {
+          "name": "Volume at least",
+          "description": "0 to 30; 0 leaves volume and mute as they are."
+        },
+        "restore": {
+          "name": "Put the bar back afterwards",
+          "description": "Volume, then standby or the previous source, as before the sound."
+        },
+        "restore_after": {
+          "name": "Delay before putting it back",
+          "description": "Seconds, 0 for at once (up to 3600)."
+        },
+        "skip_on_tv": {
+          "name": "Not while the bar plays TV or HDMI",
+          "description": "Refused while the bar plays TV, optical or HDMI."
+        },
+        "title": {
+          "name": "Title",
+          "description": "Shown as the media title while it plays."
+        },
+        "wait": {
+          "name": "Wait until it has played",
+          "description": "The action ends once the sound is over (for scripts that follow it)."
         }
       }
     },

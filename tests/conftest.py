@@ -78,6 +78,13 @@ class FakeRemote:
         self.messages: list[dict] | None = None  # a list: a remote that lists the messages in course
         self.message_options: list[str] | None = None  # what show takes beyond the length (a newer remote)
         self.clock: dict | None = None  # a dict: a remote with the standby clock (enabled, tz)
+        # A dict: a remote that plays announcements (bar91.announce), like announce.go:
+        # queued, starting (the launch wakes the bar), playing, waiting, then put back.
+        self.announce: dict | None = None
+        self.announce_log: list[dict] = []
+        self.announce_fail: str | None = None  # the receiver refuses the sound with this error
+        self.announce_step = 0.15  # seconds per step of the fake announcer
+        self._announcer: asyncio.Task | None = None
         self.streams = 0
         self.changed = asyncio.Condition()
         self.port = 0
@@ -117,7 +124,9 @@ class FakeRemote:
                                               **({"options": list(self.message_options)} if self.message_options is not None else {})}}
                    if self.messages is not None else {}),
                 **({"bar91.display-clock": dict(self.clock)} if self.clock is not None else {}),
-            }} if self.bass_offset is not None or self.timers is not None or self.messages is not None or self.clock is not None else {}),
+                **({"bar91.announce": dict(self.announce)} if self.announce is not None else {}),
+            }} if self.bass_offset is not None or self.timers is not None or self.messages is not None or self.clock is not None
+               or self.announce is not None else {}),
             **({"automation": {"enabled": True, "engine": "go", "status": "IDLE", "remembered_mode": self.remembered_mode}}
                if self.remembered_mode else {}),
         }
@@ -205,6 +214,16 @@ class FakeRemote:
             else:
                 self.timers = [t for t in self.timers if t["id"] != params.get("id")]
             return web.json_response(self.state())
+        if a == "bar91.announce.play":
+            params = req.get("parameters") or {}
+            if self.announce is None:
+                return web.json_response({"error": "unknown control", "state": self.state()}, status=409)
+            if params.get("skip_on_tv") and s["power"] == "On" and s["input"] in ("TV / ARC", "HDMI"):
+                return web.json_response({"error": "not played: the bar is on TV or HDMI (skip_on_tv)", "state": self.state()}, status=409)
+            self.announce_log.append(params)
+            self.announce = {**self.announce, "status": "queued"}
+            self._announcer = asyncio.get_running_loop().create_task(self._announce(params))
+            return web.json_response(self.state())
         if a == "bar91.system.reboot":
             if not self.reboot:
                 return web.json_response({"error": "unknown control", "state": self.state()}, status=409)
@@ -285,19 +304,49 @@ class FakeRemote:
         await self.notify()
         return web.json_response(self.state())
 
+    async def _announce(self, params: dict) -> None:
+        """One announcement, step by step, each change pushed like the Go server."""
+        s, before = self.s, (self.s["power"], self.s["input"])
+        step = self.announce_step
+        self.announce = {"status": "starting", "url": params["url"], "title": params.get("title", "Announcement")}
+        await self.notify()
+        await asyncio.sleep(step)
+        s["power"], s["input"] = "On", "Chromecast"
+        if self.announce_fail:
+            self.announce = {**self.announce, "status": "waiting", "error": self.announce_fail}
+        else:
+            self.announce = {**self.announce, "status": "playing"}
+            self.announce.pop("error", None)
+            await self.notify()
+            await asyncio.sleep(step)
+            self.announce = {**self.announce, "status": "waiting", "restore_at_ms": 1}
+        await self.notify()
+        await asyncio.sleep(params.get("restore_after_s", 10) * 0.01)
+        if params.get("restore", True):
+            s["power"], s["input"] = before
+        error = self.announce.get("error")
+        self.announce = {"status": "idle", **({"error": error} if error else {})}
+        await self.notify()
+
     async def events(self, request: web.Request) -> web.StreamResponse:
         resp = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
         await resp.prepare(request)
         self.streams += 1
         try:
-            await resp.write(f"data: {json.dumps(self.state())}\n\n".encode())
+            sent = json.dumps(self.state())
+            await resp.write(f"data: {sent}\n\n".encode())
             while request.transport is not None and not request.transport.is_closing():
                 async with self.changed:
                     try:
                         await asyncio.wait_for(self.changed.wait(), 0.05)
                     except TimeoutError:
-                        continue
-                await resp.write(f"data: {json.dumps(self.state())}\n\n".encode())
+                        # Like the Go server's feed, which samples the state and
+                        # publishes any change: a change notified while this
+                        # stream was writing is not lost.
+                        if json.dumps(self.state()) == sent:
+                            continue
+                sent = json.dumps(self.state())
+                await resp.write(f"data: {sent}\n\n".encode())
         except (ConnectionResetError, asyncio.CancelledError):
             raise
         finally:
@@ -316,6 +365,8 @@ class FakeRemote:
         self.port = site._server.sockets[0].getsockname()[1]
 
     async def stop(self) -> None:
+        if self._announcer:
+            self._announcer.cancel()
         if self._runner:
             await self._runner.cleanup()
 

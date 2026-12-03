@@ -122,6 +122,45 @@ timer_extend:
       example: "t3"
       selector:
         text:
+announce:
+  target:
+    entity:
+      integration: jbl_bar_91
+      domain: media_player
+  fields:
+    media_id:
+      required: true
+      example: "http://homeassistant.local:8123/api/tts_proxy/answer.mp3"
+      selector:
+        text:
+    volume:
+      example: 12
+      selector:
+        number:
+          min: 0
+          max: 30
+          mode: slider
+    restore:
+      selector:
+        boolean:
+    restore_after:
+      example: 10
+      selector:
+        number:
+          min: 0
+          max: 3600
+          unit_of_measurement: s
+          mode: box
+    skip_on_tv:
+      selector:
+        boolean:
+    title:
+      example: "Assistant"
+      selector:
+        text:
+    wait:
+      selector:
+        boolean:
 forget_recent:
   target:
     entity:

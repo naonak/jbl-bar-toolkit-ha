@@ -22,6 +22,26 @@
       "already_configured": "Cette barre est déjà configurée."
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Annonces",
+        "description": "Ce que fait par défaut chaque son joué sur la barre : tts.speak, media_player.play_media (avec ou sans announce) et jbl_bar_91.announce. Depuis la veille, la barre se réveille sans passer en Standard ni réappliquer l'EQ avant : le son n'est pas coupé.",
+        "data": {
+          "announce_volume": "Volume au moins",
+          "announce_restore": "Remettre la barre comme avant ensuite",
+          "announce_restore_after": "Délai avant de la remettre",
+          "announce_skip_on_tv": "Pas pendant la TV ou le HDMI"
+        },
+        "data_description": {
+          "announce_volume": "0 à 30. Avant le son, la barre est démutée et montée à ce volume s'il est plus bas, jamais baissée. 0 laisse le volume et la sourdine tels quels.",
+          "announce_restore": "Le volume, puis la veille ou la source d'avant, comme avant le son. Désactivé : la barre reste allumée, sur Chromecast.",
+          "announce_restore_after": "0 pour tout de suite. Un son pendant ce délai est joué tout de suite, et la barre n'est remise qu'une fois (utile quand un assistant pose une question).",
+          "announce_skip_on_tv": "Le son est refusé pendant que la barre joue la TV, l'optique ou le HDMI : un film n'est jamais coupé."
+        }
+      }
+    }
+  },
   "entity": {
     "select": {
       "bass": {
@@ -306,6 +326,18 @@
     },
     "not_a_recent": {
       "message": "{entity} n'est pas un minuteur ou un message récent : choisissez button.jbl_recent_timer_N ou button.jbl_recent_message_N."
+    },
+    "announce_unsupported": {
+      "message": "La télécommande web de la barre ne sait pas encore jouer de sons. Mettez à jour le JBL Bar Toolkit sur la barre (annonces)."
+    },
+    "announce_url_too_long": {
+      "message": "L'adresse du son dépasse 1024 caractères."
+    },
+    "announce_failed": {
+      "message": "La barre n'a pas joué le son : {error}"
+    },
+    "announce_timeout": {
+      "message": "La barre n'a pas joué le son à temps."
     }
   },
   "services": {
@@ -424,6 +456,40 @@
         "id": {
           "name": "Identifiant",
           "description": "L'identifiant donné par le capteur Minuteurs, par exemple t3."
+        }
+      }
+    },
+    "announce": {
+      "name": "Jouer une annonce",
+      "description": "Joue un son une fois sur la barre, comme une réponse parlée. Depuis la veille, la barre se réveille sans passer en Standard ni réappliquer l'EQ avant : le son n'est pas coupé ; le volume est monté d'abord, et la barre est remise comme avant après un délai. Les valeurs omises viennent des options de l'intégration.",
+      "fields": {
+        "media_id": {
+          "name": "Son",
+          "description": "Une adresse http(s) que la barre peut joindre, ou une source média (media-source://…), par exemple une adresse tts_proxy."
+        },
+        "volume": {
+          "name": "Volume au moins",
+          "description": "0 à 30 ; 0 laisse le volume et la sourdine tels quels."
+        },
+        "restore": {
+          "name": "Remettre la barre comme avant ensuite",
+          "description": "Le volume, puis la veille ou la source d'avant, comme avant le son."
+        },
+        "restore_after": {
+          "name": "Délai avant de la remettre",
+          "description": "En secondes, 0 pour tout de suite (jusqu'à 3600)."
+        },
+        "skip_on_tv": {
+          "name": "Pas pendant la TV ou le HDMI",
+          "description": "Refusé pendant que la barre joue la TV, l'optique ou le HDMI."
+        },
+        "title": {
+          "name": "Titre",
+          "description": "Affiché comme titre du média pendant la lecture."
+        },
+        "wait": {
+          "name": "Attendre la fin",
+          "description": "L'action se termine une fois le son joué (pour les scripts qui enchaînent)."
         }
       }
     },

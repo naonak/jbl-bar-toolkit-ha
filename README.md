@@ -157,6 +157,36 @@ actions:
 
 It needs [`dashboards/timers-package.yaml`](dashboards/timers-package.yaml): see [Dashboard templates](#dashboard-templates). The lines come from the integration (0.11.0); the card lists eight, and says how many more run beyond them.
 
+## Announcements
+
+With a toolkit remote that plays announcements (`bar91.announce`, December 2026), the bar's media player plays a sound once, such as a voice assistant's spoken answer, without the cuts of a Cast from elsewhere. Played through the bar's Cast entity, an answer that woke the bar was cut twice: the bar wakes in Smart Mode, so the remote switched it to Standard (holding Mute), then applied the kept Front EQ again (about 2 s muted). Here the remote plays the sound itself:
+
+- from standby the bar wakes without switching to Standard or applying the Front EQ (the device details read *Woken by an announcement*), and plays it in Smart Mode;
+- the volume is raised to a minimum first (never lowered; the bar is unmuted), and the sound starts once the bar is on;
+- after a delay of your choice (0 for at once), volume, then standby or the previous source, go back as they were. A sound within the delay plays at once, and the bar goes back once: an assistant that asks a question gets the answer without a new wake. If you pick a source meanwhile, the bar stays on it, then switches to Standard as after any wake.
+
+How to play one:
+- `tts.speak` with `media_player_entity_id: media_player.jbl_bar_9_1`;
+- `media_player.play_media` on `media_player.jbl_bar_9_1`, with or without `announce` (every sound is played this way: announcements, not music; use the Cast entity for music). `extra` takes `volume`, `restore`, `restore_after`, `skip_on_tv`, `title` for this call;
+- `jbl_bar_91.announce`: `media_id` (an address the bar can reach, or `media-source://…`), and optionally `volume` (0–30, 0 leaves it), `restore`, `restore_after` (seconds), `skip_on_tv`, `title`, and `wait` to end the action once the sound has played.
+
+The defaults are in the integration's options (**Configure**): *Volume at least* (10), *Put the bar back afterwards* (on), *Delay before putting it back* (10 s), *Not while the bar plays TV or HDMI* (off).
+
+While the sound plays, the media player reads `playing`, with the address that was asked for as `media_content_id`; the integration follows the bar's event stream meanwhile, even from standby. A voice satellite without a speaker that waits for its answer to end on the speaker (to listen again after a question) works unchanged with this entity as its target. For example, an ESPHome voice assistant:
+
+```yaml
+voice_assistant:
+  on_tts_end:
+    - homeassistant.action:
+        action: media_player.play_media
+        data:
+          entity_id: media_player.jbl_bar_9_1
+          media_content_type: music
+          media_content_id: !lambda return x;
+```
+
+Limits: launching the bar's Cast receiver ends music cast to the bar from a phone, without resuming it; a sound plays 10 minutes at most.
+
 ## Dashboard templates
 
 Two ready-made cards, each with a *package*: a YAML file that adds the helpers (text fields, lists, switches) and scripts its card uses.
@@ -214,7 +244,7 @@ tap_action:
 
 ## How it behaves
 
-- **Live updates.** While the bar is on, the integration listens to the remote's event stream, so changes from the physical remote or the web page appear immediately. The stream makes the remote sample the bar every second, so it is closed in standby; a light state request every 15 s then detects the wake.
+- **Live updates.** While the bar is on, the integration listens to the remote's event stream, so changes from the physical remote or the web page appear immediately. The stream makes the remote sample the bar every second, so it is closed in standby; a light state request every 15 s then detects the wake. An announcement opens the stream at once, from standby too, until it is over.
 - **Same rules as the web page.** One control at a time. Levels that the bar can only cycle (bass, center, Atmos, rear, volume) are stepped one press at a time with read-back before the next. Switches and mute only send a toggle when the read-back state differs.
 - **One command after the other.** A command waits (up to 90 s) while another control runs on the bar, whoever sent it, and is sent once the bar is free; "Another control is running" is refused by the remote before it acts, so that one refusal is followed by a new attempt. In scripts each step already waits for the bar's confirmation; to wait for commands sent elsewhere, use `wait_template: "{{ is_state('binary_sensor.jbl_bar_9_1_command_running', 'off') }}"`.
 - **Refusals are shown, never retried.** If the remote refuses a control (for example a playback command the source does not support, rear levels while the speakers are docked, or another control already running), Home Assistant shows the remote's message. A stale security token after a remote restart is refreshed and the request is sent once more, because the remote rejects such requests before acting.
@@ -261,6 +291,8 @@ Quand la télécommande de la barre est mise à jour pendant que Home Assistant 
 « Entité non trouvée » sur une carte veut dire que son package n'est pas chargé. Des versions françaises de ces fichiers, avec des libellés français, se font en traduisant les `name:` et textes ; les identifiants ne changent pas.
 
 **EQ et Ethernet.** Un EQ choisi alors qu'il ne peut pas s'appliquer (veille, mode Smart, autre source) est enregistré pour plus tard ; tant qu'il attend, le bouton **Annuler l'EQ enregistré** revient au réglage d'avant, comme *Cancel saved EQ* sur la page web (attribut `pending` du capteur *État de l'EQ avant*). Avec une télécommande qui signale le port ETHERNET, le capteur binaire *Ethernet* (adresse, vitesse, duplex en attributs) et *Vitesse du lien Ethernet* apparaissent dans les diagnostics ; avec un câble, la barre coupe son Wi-Fi.
+
+**Annonces.** Avec une télécommande qui joue les annonces (`bar91.announce`, décembre 2026), le lecteur `media_player.jbl_bar_9_1` joue un son une fois, comme la réponse parlée d'un assistant vocal, sans coupure. Lue par l'entité Chromecast de la barre, une réponse qui réveillait la barre était coupée deux fois : le passage en Standard après le réveil, puis l'EQ avant réappliqué en muet. Ici, la télécommande de la barre joue le son elle-même : depuis la veille, la barre se réveille sans passer en Standard ni réappliquer l'EQ (elle joue le son en Smart) ; le volume est monté à un minimum d'abord (jamais baissé, sourdine retirée), puis le son part une fois la barre allumée ; après un délai au choix (0 pour tout de suite), le volume puis la veille ou la source d'avant reviennent. Un son pendant ce délai est joué tout de suite et la barre n'est remise qu'une fois : un assistant qui pose une question reçoit la réponse sans nouveau réveil. Pour en jouer un : `tts.speak` avec ce lecteur, `media_player.play_media` (avec ou sans `announce` ; `extra` accepte `volume`, `restore`, `restore_after`, `skip_on_tv`, `title`), ou `jbl_bar_91.announce` (avec `wait` pour attendre la fin). Les valeurs par défaut sont dans les options de l'intégration (**Configurer**) : *Volume au moins* (10), *Remettre la barre comme avant ensuite* (oui), *Délai avant de la remettre* (10 s), *Pas pendant la TV ou le HDMI* (non). Pendant la lecture, le lecteur est `playing` avec l'adresse demandée dans `media_content_id` : un assistant ESPHome sans haut-parleur qui suit la fin de sa réponse pour réécouter marche sans changement, en visant ce lecteur au lieu de l'entité Chromecast. Limites : le lancement du récepteur Cast arrête une musique castée depuis un téléphone, sans la reprendre ; un son dure 10 minutes au plus.
 
 **Redémarrer.** Le bouton **Redémarrer** (dans la configuration de l'appareil, `button.jbl_bar_9_1_redemarrer` en français) redémarre la barre quand elle ne répond plus ; le son s'arrête environ une minute. Home Assistant ne demande pas de confirmation pour un bouton : sur un tableau de bord, ajoutez `confirmation` comme dans l'exemple ci-dessus.
 

@@ -1,22 +1,39 @@
-"""Media player: power, volume, mute, source, playback and now playing."""
+"""Media player: power, volume, mute, source, playback, now playing and announcements."""
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 from typing import Any
 
 import voluptuous as vol
 
+from homeassistant.components import media_source
 from homeassistant.components.media_player import (
+    BrowseMedia,
     MediaPlayerDeviceClass,
     MediaPlayerEntity,
     MediaPlayerEntityFeature as F,
     MediaPlayerState,
+    MediaType,
+    async_process_play_media_url,
 )
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv, entity_platform
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
+from .announce import (
+    ANNOUNCE,
+    ANNOUNCE_AFTER,
+    ANNOUNCE_STARTING,
+    CAST_DEFAULT_RECEIVER,
+    RESTORE_AFTER_MAX,
+    URL_MAX,
+    VOLUME_MAX as ANNOUNCE_VOLUME_MAX,
+    announce_installed,
+    announce_parameters,
+    announce_state,
+)
 from .const import DOMAIN, SOURCES, VOLUME_MAX
 from .timers import TIMER, TIMER_RING_DEFAULT, TIMER_SOUNDS, TIMER_VOLUME_DEFAULT, fold_name, timer_list
 from .coordinator import JblBarConfigEntry
@@ -78,6 +95,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: JblBarConfigEntry, add: 
         },
         "async_timer_cancel",
     )
+    # Announcements (remote extension bar91.announce).
+    platform.async_register_entity_service(
+        "announce",
+        {
+            vol.Required("media_id"): vol.All(cv.string, vol.Length(min=1, max=URL_MAX)),
+            vol.Optional("volume"): vol.All(vol.Coerce(int), vol.Range(min=0, max=ANNOUNCE_VOLUME_MAX)),
+            vol.Optional("restore"): cv.boolean,
+            vol.Optional("restore_after"): vol.All(vol.Coerce(int), vol.Range(min=0, max=RESTORE_AFTER_MAX)),
+            vol.Optional("skip_on_tv"): cv.boolean,
+            vol.Optional("title"): vol.All(cv.string, vol.Length(max=64)),
+            vol.Optional("wait"): cv.boolean,
+        },
+        "async_announce",
+    )
     platform.async_register_entity_service(
         "timer_extend",
         {
@@ -94,6 +125,13 @@ class JblBarMediaPlayer(JblBarEntity, MediaPlayerEntity):
     _attr_device_class = MediaPlayerDeviceClass.SPEAKER
     _attr_source_list = [name for name, _ in SOURCES.values()]
 
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        # Address sent to the bar -> the media id asked for (they differ for a
+        # media source or a signed Home Assistant address): the media id is
+        # what callers compare (a voice satellite waits for its own answer).
+        self._announced: dict[str, str] = {}
+
     @property
     def supported_features(self) -> F:
         features = F.TURN_ON | F.TURN_OFF | F.VOLUME_SET | F.VOLUME_STEP | F.VOLUME_MUTE | F.SELECT_SOURCE
@@ -101,7 +139,13 @@ class JblBarMediaPlayer(JblBarEntity, MediaPlayerEntity):
         for feature, action in PLAYBACK.items():
             if action in controls:
                 features |= feature
+        if announce_installed(self.state_doc):
+            features |= F.PLAY_MEDIA | F.MEDIA_ANNOUNCE | F.BROWSE_MEDIA
         return features
+
+    @property
+    def _announce(self) -> dict[str, Any]:
+        return announce_state(self.state_doc) or {}
 
     @property
     def _cast(self) -> dict[str, Any]:
@@ -109,11 +153,20 @@ class JblBarMediaPlayer(JblBarEntity, MediaPlayerEntity):
 
     @property
     def state(self) -> MediaPlayerState | None:
+        # An announcement wakes the bar: it plays before the power reads On.
+        status = self._announce.get("status")
+        if status == "playing":
+            return MediaPlayerState.PLAYING
+        if status in ANNOUNCE_STARTING:
+            return MediaPlayerState.BUFFERING
         power = self.state_doc.get("power")
         if power == "Standby":
             return MediaPlayerState.OFF
         if power != "On":
             return None
+        if status in ANNOUNCE_AFTER and self._cast.get("app_id") in (None, "", CAST_DEFAULT_RECEIVER):
+            # Over: the Cast status can still read PLAYING for a moment.
+            return MediaPlayerState.IDLE
         player = self._cast.get("player_state")
         if player == "PLAYING":
             return MediaPlayerState.PLAYING
@@ -142,7 +195,29 @@ class JblBarMediaPlayer(JblBarEntity, MediaPlayerEntity):
         return (self.state_doc.get("streaming") or {}).get("service")
 
     @property
+    def _announcement(self) -> dict[str, Any] | None:
+        """The announcement starting or playing, if any."""
+        announce = self._announce
+        if announce.get("status") in (*ANNOUNCE_STARTING, "playing") and announce.get("url"):
+            return announce
+        return None
+
+    @property
+    def media_content_id(self) -> str | None:
+        announcement = self._announcement
+        if announcement is None:
+            return None
+        return self._announced.get(announcement["url"], announcement["url"])
+
+    @property
+    def media_content_type(self) -> str | None:
+        return MediaType.MUSIC if self._announcement is not None else None
+
+    @property
     def media_title(self) -> str | None:
+        announcement = self._announcement
+        if announcement is not None:
+            return announcement.get("title")
         return self._cast.get("title")
 
     @property
@@ -200,6 +275,77 @@ class JblBarMediaPlayer(JblBarEntity, MediaPlayerEntity):
 
     async def async_media_next_track(self) -> None:
         await self._playback(F.NEXT_TRACK)
+
+    async def async_browse_media(self, media_content_type: MediaType | str | None = None, media_content_id: str | None = None) -> BrowseMedia:
+        """Sounds from Home Assistant's media sources (spoken text, local media)."""
+        return await media_source.async_browse_media(
+            self.hass, media_content_id, content_filter=lambda item: item.media_content_type.startswith("audio/")
+        )
+
+    async def async_play_media(self, media_type: MediaType | str, media_id: str, **kwargs: Any) -> None:
+        """Play a sound once on the bar, as an announcement (with or without announce).
+
+        The bar wakes without switching to Standard or applying the Front EQ,
+        the volume is raised to the minimum set in the options, and the bar is
+        put back after the chosen delay. Extra values (volume, restore,
+        restore_after, skip_on_tv, title) override the options for this call.
+        """
+        await self._announce_media(media_type, media_id, kwargs.get("extra") or {})
+
+    async def async_announce(
+        self,
+        media_id: str,
+        volume: int | None = None,
+        restore: bool | None = None,
+        restore_after: int | None = None,
+        skip_on_tv: bool | None = None,
+        title: str | None = None,
+        wait: bool | None = None,
+    ) -> None:
+        """jbl_bar_91.announce: play a sound once on the bar; wait: until it has played."""
+        overrides = {"volume": volume, "restore": restore, "restore_after": restore_after, "skip_on_tv": skip_on_tv, "title": title}
+        url = await self._announce_media(MediaType.MUSIC, media_id, overrides)
+        if wait:
+            await self._wait_announcement(url)
+
+    async def _announce_media(self, media_type: MediaType | str, media_id: str, overrides: dict[str, Any]) -> str:
+        if not announce_installed(self.state_doc):
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="announce_unsupported")
+        requested = media_id
+        content_type: str | None = str(media_type) if media_type else None
+        if media_source.is_media_source_id(media_id):
+            sourced = await media_source.async_resolve_media(self.hass, media_id, self.entity_id)
+            media_id, content_type = sourced.url, sourced.mime_type
+        url = async_process_play_media_url(self.hass, media_id)
+        if len(url) > URL_MAX:
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="announce_url_too_long")
+        parameters = announce_parameters(url, content_type, dict(self.coordinator.config_entry.options), overrides)
+        self._announced[url] = requested
+        while len(self._announced) > 8:
+            self._announced.pop(next(iter(self._announced)))
+        await self.extension_action(ANNOUNCE, "play", parameters, "announce_unsupported")
+        return url
+
+    async def _wait_announcement(self, url: str) -> None:
+        """Wait until the sound sent to url has played; raise if it failed."""
+        loop = asyncio.get_running_loop()
+        started, deadline = False, loop.time() + 45
+        while loop.time() < deadline:
+            announce = self._announce
+            status, current = announce.get("status"), announce.get("url") == url
+            if current and status == "playing":
+                if not started:
+                    started, deadline = True, loop.time() + 600
+            elif started or (current and status in ANNOUNCE_AFTER) or (status == "idle" and not announce.get("queued")):
+                # Over. An error is cleared when a sound starts: one left means
+                # this sound did not play.
+                if not started and announce.get("error"):
+                    raise HomeAssistantError(
+                        translation_domain=DOMAIN, translation_key="announce_failed", translation_placeholders={"error": announce["error"]}
+                    )
+                return
+            await asyncio.sleep(0.2)
+        raise HomeAssistantError(translation_domain=DOMAIN, translation_key="announce_timeout")
 
     async def async_media_previous_track(self) -> None:
         await self._playback(F.PREVIOUS_TRACK)

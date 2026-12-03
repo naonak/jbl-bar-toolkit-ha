@@ -12,6 +12,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
+from .announce import announcing
 from .api import JblBarClient, JblBarError, JblBarRefused
 from .const import DOMAIN, LOGGER
 
@@ -44,6 +45,8 @@ class JblBarCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._push_task: asyncio.Task | None = None
         # Command sent by Home Assistant and not answered yet.
         self.local_action: str | None = None
+        # Set to (re)open the event stream at once: an announcement was queued.
+        self._push_wanted = asyncio.Event()
 
     async def _async_update_data(self) -> dict[str, Any]:
         try:
@@ -82,6 +85,24 @@ class JblBarCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def awake(self) -> bool:
         return bool(self.data and self.data.get("available") and self.data.get("power") == "On")
 
+    @property
+    def streaming(self) -> bool:
+        """The event stream is wanted: the bar is on, or an announcement runs.
+
+        An announcement wakes the bar a few seconds after it is queued and can
+        be over before the next poll: its progress (playing, then over) comes
+        through the stream, which callers such as a voice satellite follow.
+        """
+        return self.awake or announcing(self.data)
+
+    async def _wait_push(self, delay: float) -> None:
+        """Sleep up to delay, ending early when the stream is wanted at once."""
+        try:
+            await asyncio.wait_for(self._push_wanted.wait(), delay)
+        except TimeoutError:
+            pass
+        self._push_wanted.clear()
+
     def start_push(self) -> None:
         assert self.config_entry is not None
         self._push_task = self.config_entry.async_create_background_task(
@@ -91,8 +112,8 @@ class JblBarCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def _push_loop(self) -> None:
         delay = RECONNECT_MIN
         while True:
-            if not self.awake:
-                await asyncio.sleep(IDLE_CHECK)
+            if not self.streaming:
+                await self._wait_push(IDLE_CHECK)
                 continue
             try:
                 # aclosing: leaving the loop must close the HTTP stream at once,
@@ -101,12 +122,12 @@ class JblBarCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     async for state in stream:
                         delay = RECONNECT_MIN
                         self.async_set_updated_data(state)
-                        if not self.awake:
+                        if not self.streaming:
                             break
             except JblBarError as err:
                 LOGGER.debug("Event stream from %s ended: %s", self.client.host, err)
                 delay = min(delay * 2, RECONNECT_MAX)
-            await asyncio.sleep(delay)
+            await self._wait_push(delay)
 
     async def async_action(
         self, action: str, gains_db: list[float] | None = None, value: int | None = None, parameters: dict | None = None
@@ -146,6 +167,8 @@ class JblBarCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.local_action = None
             self.async_update_listeners()
         self.async_set_updated_data(state)
+        if announcing(state):
+            self._push_wanted.set()
 
     async def async_step_to(self, action: str | Callable[[int], str], read: Callable[[dict[str, Any]], int | None], target: int, limit: int) -> None:
         """Repeat a cycling control until read-back reaches target (bass, levels, volume)."""

@@ -1079,3 +1079,104 @@ async def test_lines_and_recent_stay_out_of_the_registry(hass: HomeAssistant, re
     await hass.async_block_till_done()
     assert hass.states.get("button.jbl_timer_line_1").name.startswith("PIZZA3 – ends at ")
     assert hass.states.get("button.jbl_recent_timer_1").state == "unavailable"  # running: not among the recent ones
+
+
+# Announcements (remote extension bar91.announce): a sound played once.
+
+TTS_URL = "http://10.0.0.5:8123/api/tts_proxy/abc_fr-fr_tts.mp3"
+
+
+async def test_announce_from_standby_streams_its_progress(hass: HomeAssistant, remote) -> None:
+    """A voice satellite plays its answer and follows it: playing with its address, then over."""
+    from homeassistant.components.media_player import MediaPlayerEntityFeature as F
+
+    remote.s["power"], remote.s["input"] = "Standby", "HDMI"
+    remote.announce = {"status": "idle"}
+    await setup(hass, remote)
+    mp = hass.states.get(MP)
+    assert mp.state == "off"
+    features = mp.attributes["supported_features"]
+    assert features & F.PLAY_MEDIA and features & F.MEDIA_ANNOUNCE and features & F.BROWSE_MEDIA
+    seen: list[tuple[str, str | None]] = []
+
+    @callback
+    def follow(event) -> None:
+        state = event.data["new_state"]
+        if event.data["entity_id"] == MP and state is not None:
+            seen.append((state.state, state.attributes.get("media_content_id")))
+
+    hass.bus.async_listen("state_changed", follow)
+    # As the ESPHome voice assistant sends it: no announce flag, type "music".
+    await hass.services.async_call(
+        "media_player", "play_media", {"entity_id": MP, "media_content_type": "music", "media_content_id": TTS_URL}, blocking=True
+    )
+    assert remote.announce_log == [{"url": TTS_URL, "volume": 10, "restore": True, "restore_after_s": 10}]
+    # The bar is in standby: the progress still comes through the event stream.
+    assert await until(lambda: ("playing", TTS_URL) in seen)
+    assert await until(lambda: hass.states.get(MP).state == "off")
+    after = seen[seen.index(("playing", TTS_URL)) + 1:]
+    assert after and after[0][0] != "playing" and all(content is None for _, content in after)
+    assert await until(lambda: remote.streams == 0)
+
+
+async def test_announce_options_and_overrides(hass: HomeAssistant, remote) -> None:
+    remote.announce = {"status": "idle"}
+    remote.s["input"] = "Bluetooth"
+    entry = await setup(hass, remote)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.FORM
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"announce_volume": 0, "announce_restore": True, "announce_restore_after": 0, "announce_skip_on_tv": True}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.services.async_call(
+        "media_player", "play_media",
+        {"entity_id": MP, "media_content_type": "audio/wav", "media_content_id": "http://ha/x.wav", "announce": True, "extra": {"volume": 15}},
+        blocking=True,
+    )
+    assert remote.announce_log[-1] == {"url": "http://ha/x.wav", "content_type": "audio/wav", "volume": 15, "restore": True,
+                                       "restore_after_s": 0, "skip_on_tv": True}
+    await until(lambda: remote.announce["status"] == "idle")
+    await call(hass, DOMAIN, "announce", MP, media_id="http://ha/y.mp3", restore=False, restore_after=5, title="Assistant")
+    assert remote.announce_log[-1] == {"url": "http://ha/y.mp3", "title": "Assistant", "restore": False, "restore_after_s": 5, "skip_on_tv": True}
+    await until(lambda: remote.announce["status"] == "idle")
+    # skip_on_tv while the bar plays TV: refused by the bar, reported.
+    remote.s["power"], remote.s["input"] = "On", "TV / ARC"
+    with pytest.raises(HomeAssistantError, match="skip_on_tv"):
+        await call(hass, DOMAIN, "announce", MP, media_id="http://ha/z.mp3")
+
+
+async def test_announce_relative_address_keeps_the_requested_id(hass: HomeAssistant, remote) -> None:
+    """The bar gets an absolute address; the entity reports the id the caller sent."""
+    from homeassistant.core_config import async_process_ha_core_config
+
+    await async_process_ha_core_config(hass, {"internal_url": "http://ha.local:8123"})
+    remote.announce = {"status": "idle"}
+    remote.announce_step = 0.4
+    await setup(hass, remote)
+    await call(hass, "media_player", "play_media", MP, media_content_type="music", media_content_id="/api/tts_proxy/rel.mp3")
+    assert remote.announce_log[-1]["url"] == "http://ha.local:8123/api/tts_proxy/rel.mp3"
+    assert await until(lambda: hass.states.get(MP).state == "playing")
+    assert hass.states.get(MP).attributes["media_content_id"] == "/api/tts_proxy/rel.mp3"
+
+
+async def test_announce_wait_and_failure(hass: HomeAssistant, remote) -> None:
+    remote.announce = {"status": "idle"}
+    remote.s["input"] = "Bluetooth"
+    await setup(hass, remote)
+    await call(hass, DOMAIN, "announce", MP, media_id=TTS_URL, restore_after=0, wait=True)
+    assert remote.announce["status"] in ("waiting", "idle")
+    await until(lambda: remote.announce["status"] == "idle")
+    remote.announce_fail = "the bar's Cast receiver could not play the sound"
+    with pytest.raises(HomeAssistantError, match="could not play"):
+        await call(hass, DOMAIN, "announce", MP, media_id="http://unreachable/x.mp3", restore_after=0, wait=True)
+
+
+async def test_announce_unsupported(hass: HomeAssistant, remote) -> None:
+    from homeassistant.components.media_player import MediaPlayerEntityFeature as F
+
+    await setup(hass, remote)
+    assert not hass.states.get(MP).attributes["supported_features"] & F.PLAY_MEDIA
+    with pytest.raises(HomeAssistantError, match="cannot play sounds"):
+        await call(hass, DOMAIN, "announce", MP, media_id=TTS_URL)
+    assert remote.announce_log == []
